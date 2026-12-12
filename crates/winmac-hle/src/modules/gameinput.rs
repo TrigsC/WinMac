@@ -25,6 +25,17 @@ use crate::{HleExport, HleModule};
 // macOS port: input switches of our own (`WINMAC_INPUT_*`), off by default.
 #[path = "gameinput_mac.rs"]
 mod mac;
+#[cfg(any(windows, test))]
+#[path = "gameinput_dualsense.rs"]
+mod dualsense;
+
+#[cfg(windows)]
+pub fn stop_dualsense() {
+    if dualsense::enabled() {
+        winmac_gpu::dualsense::stop();
+    }
+}
+
 // macOS port: the keyboard, mouse and trackpad controls now (the settings menu's Controls page over the launcher's).
 #[path = "gameinput_controls.rs"]
 pub(crate) mod controls;
@@ -338,8 +349,8 @@ trait Source: Send {
     fn mouse_pad(&mut self) -> PadState {
         PadState::default()
     }
-    /// Motor speeds: low frequency (left), high frequency (right).
-    fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    /// Low, high, left trigger and right trigger, in GameInput order.
+    fn rumble(&mut self, slot: usize, levels: [u16; 4]);
 }
 
 /// The stand-in pad from `keys`: the PC layout's table with `pc`, the old one without.
@@ -471,18 +482,24 @@ impl Device {
         let mut id = [0; 32];
         id[..6].copy_from_slice(b"winmac");
         id[31] = index as u8 + 1;
+        // GameInput exposes a fixed capability mask for the lifetime of
+        // the virtual pad. XInput still consumes only the first two levels.
+        let motors = if index < PADS || one_pad && index == FALLBACK { 0x3 } else { 0 };
+        #[cfg(windows)]
+        let motors = if (index == 0 || one_pad && index == FALLBACK)
+            && dualsense::enabled()
+            && dualsense::feedback_enabled()
+        {
+            0xf
+        } else {
+            motors
+        };
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            // macOS port: the one pad's too (`WINMAC_ONE_PAD`).
-            rumble_motors: if index < PADS || one_pad && index == FALLBACK {
-                0x3
-            } else {
-                0
-            },
+            rumble_motors: motors,
             ..Default::default()
         };
         Device {
@@ -944,7 +961,7 @@ fn host() -> Box<dyn Source> {
         fn keys(&mut self) -> Vec<KeyState> {
             Vec::new()
         }
-        fn rumble(&mut self, _: usize, _: u16, _: u16) {}
+        fn rumble(&mut self, _: usize, _: [u16; 4]) {}
     }
     Box::new(Nothing)
 }
@@ -1352,10 +1369,7 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped (XInput has none). The host API that
-// drives them without a redistributable is Windows.Gaming.Input (WinRT
-// `Gamepad.Vibration`), which needs WinRT bindings this crate lacks outside
-// diagnostics builds; the title sends trigger levels in slot 0x50.
+// Preserve the two trigger channels to the host. Only XInput drops them.
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -1364,13 +1378,14 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !one_pad {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let motors = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let levels = motors.map(speed);
     // The host pads the one pad takes in (asking the host again here would
     // move the pad watchdog's and watch's counts).
     let hosts = if one_pad {
@@ -1381,10 +1396,10 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     let mut source = lock(&device.hub().source);
     if one_pad {
         for slot in (0..PADS).filter(|&slot| hosts[slot]) {
-            source.rumble(slot, speed(low), speed(high));
+            source.rumble(slot, levels);
         }
     } else {
-        source.rumble(device.index, speed(low), speed(high));
+        source.rumble(device.index, levels);
     }
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
@@ -1814,6 +1829,7 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
+        native: dualsense::NativePad,
         /// macOS port: `WINMAC_INPUT_REFOCUS`.
         refocus: super::mac::Refocus,
         /// macOS port: `WINMAC_INPUT_WATCH`.
@@ -1846,6 +1862,22 @@ mod host {
             static HOST_PADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if !*HOST_PADS.get_or_init(|| std::env::var("WINMAC_HOST_PADS").as_deref() != Ok("0")) {
                 return self.rearm.pad(slot, Some(None), now());
+            }
+            if dualsense::enabled() {
+                let before = self.native.connection;
+                let route = self.native.pad(slot, winmac_gpu::dualsense::poll);
+                if before != self.native.connection {
+                    self.empty_until.fill(None);
+                    tracing::info!(connection = self.native.connection, "DualSense route (0 = Wine)");
+                }
+                match route {
+                    dualsense::Route::Wine => {}
+                    dualsense::Route::Empty => return None,
+                    dualsense::Route::Native(pad, packet) => {
+                        self.watch.pad(slot, Some((pad, packet)), now());
+                        return Some(pad);
+                    }
+                }
             }
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 self.watch.pad(slot, None, now());
@@ -1917,8 +1949,16 @@ mod host {
             self.mouse.poll()
         }
 
-        fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+        fn rumble(&mut self, slot: usize, levels: [u16; 4]) {
+            let [low, high, ..] = levels;
             self.watch.rumble(slot, low, high, now());
+            if self.native.connection != 0 {
+                // Never write to Wine's duplicate of the native pad.
+                if slot == 0 && dualsense::feedback_enabled() {
+                    winmac_gpu::dualsense::feedback(self.native.connection, levels);
+                }
+                return;
+            }
             // macOS port: `WINMAC_PAD_RUMBLE=0` drops it; not while
             // `WINMAC_PAD_REARM` re-arms XInput.
             if super::mac::rumble_dropped() || !self.rearm.rumble(slot, low, high, now()) {
@@ -2059,7 +2099,7 @@ mod tests {
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         scripted: Vec<KeyState>,
-        rumble: Vec<(usize, u16, u16)>,
+        rumble: Vec<(usize, [u16; 4])>,
     }
 
     struct Fake(Arc<Mutex<FakeHost>>);
@@ -2074,8 +2114,8 @@ mod tests {
         fn scripted_keys(&mut self) -> Vec<KeyState> {
             self.0.lock().unwrap().scripted.clone()
         }
-        fn rumble(&mut self, slot: usize, low: u16, high: u16) {
-            self.0.lock().unwrap().rumble.push((slot, low, high));
+        fn rumble(&mut self, slot: usize, levels: [u16; 4]) {
+            self.0.lock().unwrap().rumble.push((slot, levels));
         }
     }
 
@@ -2237,7 +2277,7 @@ mod tests {
         assert_eq!(hub.devices[FALLBACK].info.rumble_motors, 0x3);
         let device: *const Device = &hub.devices[FALLBACK];
         set_rumble(device, &[1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(host.lock().unwrap().rumble, [(2, u16::MAX, 0)]);
+        assert_eq!(host.lock().unwrap().rumble, [(2, [u16::MAX, 0, 0, 0])]);
         // And off again.
         {
             let mut h = host.lock().unwrap();
@@ -2559,10 +2599,10 @@ mod tests {
 
         type Rumble = extern "system" fn(*const Device, *const [f32; 4]);
         let rumble = slot::<Rumble, _>(device, 0x50);
-        rumble(device, &[0.5, 1.0, 1.0, 1.0]);
+        rumble(device, &[0.5, 1.0, 0.25, 1.25]);
         rumble(&hub.devices[FALLBACK], &[1.0; 4]);
         rumble(device, std::ptr::null());
-        assert_eq!(host.lock().unwrap().rumble, [(2, 32767, 65535), (2, 0, 0)]);
+        assert_eq!(host.lock().unwrap().rumble, [(2, [32767, 65535, 16383, 65535]), (2, [0; 4])]);
     }
 
     #[test]

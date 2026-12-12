@@ -519,8 +519,9 @@ pub fn run(
     }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
-    let code = main
-        .join()
+    let joined = main.join();
+    winmac_hle::modules::gameinput::stop_dualsense();
+    let code = joined
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(code)

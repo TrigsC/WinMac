@@ -117,6 +117,36 @@ Scripted key presses (`WINMAC_KEYS`) always use this table.
 
 ### Game controllers
 
+#### Native DualSense (experimental, Metal only)
+
+Build both halves of the bridge together (ABI 29). With the controller paired in macOS or attached by USB, run
+
+```bash
+sh tools/macos/metal-bridge.sh target/metal /opt/homebrew/bin/x86_64-w64-mingw32-gcc
+WINMAC_DUALSENSE=1 tools/macos/repro-native.sh "$GAME"
+```
+
+The first DualSense reported by Apple GameController takes slot zero. While it is connected all XInput
+slots are suppressed to avoid duplicate buttons from Wine. Disconnect it to return to Wine. Keyboard
+input and the one-pad setting still work. `WINMAC_HOST_PADS=0` wins. Leave the separate XInput rumble
+switch off. The touchpad click and Create both send View. Options sends Menu. The last 5% of trigger
+travel counts as a full press, following [LarpCity](https://github.com/larpcity/larp/blob/main/crates/larp-hle/src/modules/gameinput/playstation.rs).
+For optional swipes and a fixed light color see [tuning](tuning.md).
+
+GameInput's low and high motor levels control the strength and sharpness of one continuous Core Haptics
+effect. The other two levels drive L2 and R2 vibration independently when the title sends them. This
+does not reproduce PS5 resistance profiles or stream the game's USB audio. Use
+`WINMAC_DUALSENSE_FEEDBACK=0` for input alone. The bridge drops stale output on reconnect, focus loss,
+shutdown or 350 ms without a fresh request. It does not require changes to the Wine registry.
+
+Run `tools/metal/bridge/test-dualsense.sh` for the Mac and Rosetta synthetic tests. Add `--live` for a
+60-second interactive check outside Wine. Squeeze each trigger separately for light feedback. Options
+exits. In play, check one press per button, touchpad click, Create + Options, focus loss, disconnect and
+reconnect on both USB and Bluetooth. Check that vibration stops on exit. No performance or hardware
+compatibility claim is made from the synthetic tests.
+
+#### Wine controllers
+
 Run `./setup.sh` again to add controller support to an older install, then reconnect the controller and restart the title. Setup builds checksum-verified x86_64 SDL2 2.32.10 (controller, joystick and haptic support, without audio, video or rendering) and rebuilds Wine's HID bus. No game files or saves need to change.
 
 Wine's HID bus delegates gamepads to SDL; building it with `--without-sdl` can leave even an Xbox pad invisible to XInput. SDL supplies the controller mappings and macOS GameController support. A controller must first be recognized by macOS. The keyboard stand-in above remains available when no pad is connected.

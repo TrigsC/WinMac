@@ -608,6 +608,11 @@ impl Metal {
         }
     }
 
+    pub(crate) fn dualsense(&self, sample: &mut crate::dualsense::Sample) -> bool {
+        // SAFETY: entry 24 takes one value-only wm_dualsense, valid until it returns.
+        unsafe { self.bridge.call(Call::DualSense, sample) == 0 }
+    }
+
     /// The mouse look's input since the last call (`bridge::PollMouseArgs`); `None` until the window's monitor
     /// is in.
     pub(crate) fn poll_mouse(&self) -> Option<bridge::PollMouseArgs> {

@@ -21,8 +21,10 @@ mkdir -p "$out/x86_64-unix" "$out/x86_64-windows"
 so="$out/x86_64-unix/winmac_metal.so"
 dll="$out/x86_64-windows/winmac_metal.dll"
 
+bridge="$(dirname "$0")/../metal/bridge"
 /usr/bin/clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -g -fobjc-arc -fvisibility=hidden \
     -Wall -Wno-unused-function -dynamiclib -install_name @rpath/winmac_metal.so -o "$so" \
+    -I"$bridge" "$bridge/dualsense.m" -framework GameController -framework CoreHaptics \
     -x objective-c - -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit <<'OBJC'
 // The unix side of WinMac's Metal backend. Wine calls these entries from
 // winmac.exe through ntdll's __wine_unix_call with one argument pointer, on
@@ -35,6 +37,7 @@ dll="$out/x86_64-windows/winmac_metal.dll"
 // space, so the PE side's memory (command streams, argument bytes, uploads)
 // is read here in place.
 #import <AppKit/AppKit.h>
+#include "dualsense.h"
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #if __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
@@ -63,7 +66,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 28
+#define ABI 29
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -7441,6 +7444,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     placed,
     structure,
     poll_mouse,
+    wm_dualsense_call,
 };
 OBJC
 codesign -s - -f "$so" 2>/dev/null
