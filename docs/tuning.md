@@ -128,6 +128,7 @@ The run checks that each place holds those instructions and compares every byte 
 | `WINMAC_STEER_RAMP` | on | A / D steering ramps to full lock in about 110 ms; `0` is instant |
 | `WINMAC_STICK_DEADZONE` | `0.15` | A pad's stick dead zone |
 | `WINMAC_PAD_RUMBLE` | `0` | `1` turns XInput rumble on |
+| `WINMAC_PROMPTS` | unset | `playstation` for PlayStation button pictures on build 1.0.2.1 |
 | `WINMAC_DUALSENSE` | `0` | `1` reads one DualSense via Apple GameController while present (native Metal only) |
 | `WINMAC_DUALSENSE_FEEDBACK` | `1` | With native DualSense, `0` disables grip and trigger vibration |
 | `WINMAC_DUALSENSE_LIGHT` | unset | With native DualSense, an optional six-digit RGB color, e.g. `2864ff` |

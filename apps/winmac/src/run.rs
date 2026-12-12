@@ -5,6 +5,29 @@ use anyhow::{Context, Result};
 use crate::{Console, Unimplemented};
 
 #[cfg(any(windows, test))]
+const PROMPTS_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
+#[cfg(any(windows, test))]
+fn playstation_prompts(request: Option<&str>, build: &str) -> bool {
+    if request != Some("playstation") {
+        return false;
+    }
+    if build != PROMPTS_BUILD {
+        println!("prompts        unsupported build, keeping original symbols");
+        return false;
+    }
+    true
+}
+
+#[test]
+fn playstation_icons_require_an_explicit_request_and_the_known_build() {
+    assert!(playstation_prompts(Some("playstation"), PROMPTS_BUILD));
+    assert!(!playstation_prompts(None, PROMPTS_BUILD));
+    assert!(!playstation_prompts(Some("xbox"), PROMPTS_BUILD));
+    assert!(!playstation_prompts(Some("playstation"), "unknown"));
+}
+
+#[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "WINMAC_SKIP_CPU_CHECK";
 
 #[cfg(any(windows, test))]
@@ -75,6 +98,10 @@ pub fn run(
     winmac_hle::modules::fidelityfx::use_host_dir(cfg.fidelityfx_dir.as_deref());
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = winmac_loader::prepare(&original)?;
+    let prompts = playstation_prompts(
+        std::env::var("WINMAC_PROMPTS").ok().as_deref(),
+        prepared.original_hash.to_hex().as_str(),
+    );
     // The user's title profile, checked against this executable before the
     // image is mapped and any hook placed (winmac_core::profile). Nothing
     // reads it yet.
@@ -473,6 +500,22 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    if prompts {
+        use winmac_game::prompts::{self, Style, hook};
+        // Series 1.0.2.1, from prex-xo's WinMac prompt port (a16f0bf).
+        let offsets = prompts::HookOffsets {
+            movie_address_builder: prompts::PointerOffset(0x62f_3388),
+            string_assign: prompts::CodeOffset(0xeb_ba60),
+            class_lookup: prompts::CodeOffset(0x58f_2b90),
+            class_lookup_entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60],
+        };
+        let style = Style::PlayStation;
+        // SAFETY: exact build checked above. The image is bound, before any title thread starts.
+        match unsafe { hook::install(&image, offsets, vec![style], Box::new(move || Some(style))) } {
+            Ok(()) => println!("prompts        PlayStation symbols enabled"),
+            Err(why) => println!("prompts        PlayStation symbols unavailable ({why})"),
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(0);

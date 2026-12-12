@@ -145,6 +145,19 @@ exits. In play, check one press per button, touchpad click, Create + Options, fo
 reconnect on both USB and Bluetooth. Check that vibration stops on exit. No performance or hardware
 compatibility claim is made from the synthetic tests.
 
+#### PlayStation button pictures
+
+`WINMAC_PROMPTS=playstation` redraws the button icons in memory for Series 1.0.2.1 only.
+It works separately from controller routing, including with a controller read by Wine.
+Leave it unset for the title's own icons. Other builds keep their original pictures.
+Check for `PlayStation symbols enabled` during a load-only run and compare the pause menu
+and HUD in play. No controller, icon movie or game file is distributed with the code.
+
+The icon renderer, format readers and loader helpers are from
+[prex-xo's WinMac port](https://github.com/sahib453/WinMac/pull/21) of
+[LarpCity](https://github.com/larpcity/larp) (GPL-3.0-or-later, commit `a16f0bf` of the WinMac port).
+Only the PlayStation style is selected here. Keyboard and mouse bindings are unchanged.
+
 #### Wine controllers
 
 Run `./setup.sh` again to add controller support to an older install, then reconnect the controller and restart the title. Setup builds checksum-verified x86_64 SDL2 2.32.10 (controller, joystick and haptic support, without audio, video or rendering) and rebuilds Wine's HID bus. No game files or saves need to change.
