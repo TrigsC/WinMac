@@ -612,9 +612,11 @@ impl Abc {
 mod tests {
     use super::{Abc, put_u30, read_u30, read_u32, rename_asset_classes};
 
+    type QName = (Vec<u8>, Vec<u8>);
+
     // Decode the constant pools produced by this writer independently of
     // the rewriter; the remaining ABC must stay byte-for-byte identical.
-    fn qnames(body: &[u8]) -> (Vec<(Vec<u8>, Vec<u8>)>, &[u8]) {
+    fn qnames(body: &[u8]) -> (Vec<QName>, &[u8]) {
         fn u(bytes: &[u8], at: &mut usize) -> usize {
             let mut value = 0;
             for shift in (0..35).step_by(7) {
@@ -782,7 +784,7 @@ mod tests {
         // The script: depth 1 to 9, the seven ancestors pushed and popped.
         let script = at(&[2, 1, 1, 9]).unwrap();
         let code = &body[script + 5..];
-        assert_eq!(code.iter().filter(|&&op| op == 0x30).count() >= 8, true);
+        assert!(code.iter().filter(|&&op| op == 0x30).count() >= 8);
         assert!(at(&[0x1D; 7]).is_some());
     }
 
