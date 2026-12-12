@@ -349,6 +349,10 @@ trait Source: Send {
     fn mouse_pad(&mut self) -> PadState {
         PadState::default()
     }
+    /// Whether this source can send separate trigger levels on its first pad.
+    fn trigger_motors(&self) -> bool {
+        false
+    }
     /// Low, high, left trigger and right trigger, in GameInput order.
     fn rumble(&mut self, slot: usize, levels: [u16; 4]);
 }
@@ -478,21 +482,19 @@ fn kind(index: usize) -> u32 {
 }
 
 impl Device {
-    fn new(index: usize, one_pad: bool) -> Device {
+    fn new(index: usize, one_pad: bool, trigger_motors: bool) -> Device {
         let mut id = [0; 32];
         id[..6].copy_from_slice(b"winmac");
         id[31] = index as u8 + 1;
         // GameInput exposes a fixed capability mask for the lifetime of
         // the virtual pad. XInput still consumes only the first two levels.
-        let motors = if index < PADS || one_pad && index == FALLBACK { 0x3 } else { 0 };
-        #[cfg(windows)]
-        let motors = if (index == 0 || one_pad && index == FALLBACK)
-            && dualsense::enabled()
-            && dualsense::feedback_enabled()
-        {
+        let stand_in = one_pad && index == FALLBACK;
+        let motors = if trigger_motors && (index == 0 || stand_in) {
             0xf
+        } else if index < PADS || stand_in {
+            0x3
         } else {
-            motors
+            0
         };
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
@@ -659,12 +661,13 @@ fn now() -> u64 {
 
 impl Hub {
     fn new(source: Box<dyn Source>, one_pad: bool) -> &'static Hub {
+        let trigger_motors = source.trigger_motors();
         let hub = Box::into_raw(Box::new(Hub {
             object: Object {
                 vtable: &INPUT,
                 hub: std::ptr::null(),
             },
-            devices: std::array::from_fn(|index| Device::new(index, one_pad)),
+            devices: std::array::from_fn(|index| Device::new(index, one_pad, trigger_motors)),
             source: Mutex::new(source),
             one_pad,
             state: Mutex::new(State {
@@ -1854,6 +1857,10 @@ mod host {
     }
 
     impl Source for Host {
+        fn trigger_motors(&self) -> bool {
+            dualsense::enabled() && dualsense::feedback_enabled()
+        }
+
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             // macOS port: `WINMAC_HOST_PADS=0` leaves every XInput slot empty, so
             // only the keyboard's stand-in pad exists (bench runs: a controller
@@ -2096,6 +2103,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeHost {
+        trigger_motors: bool,
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         scripted: Vec<KeyState>,
@@ -2105,6 +2113,9 @@ mod tests {
     struct Fake(Arc<Mutex<FakeHost>>);
 
     impl Source for Fake {
+        fn trigger_motors(&self) -> bool {
+            self.0.lock().unwrap().trigger_motors
+        }
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             self.0.lock().unwrap().pads[slot]
         }
@@ -2290,6 +2301,22 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 1);
         set_rumble(device, &[1.0, 0.0, 0.0, 0.0]);
         assert_eq!(host.lock().unwrap().rumble.len(), 1);
+    }
+
+    #[test]
+    fn trigger_motors_follow_the_source_and_its_one_pad() {
+        for trigger_motors in [false, true] {
+            for one_pad in [false, true] {
+                let host = FakeHost { trigger_motors, ..Default::default() };
+                let hub = Hub::new(Box::new(Fake(Arc::new(Mutex::new(host)))), one_pad);
+                let first = if trigger_motors { 0xf } else { 0x3 };
+                assert_eq!(hub.devices[0].info.rumble_motors, first);
+                for device in &hub.devices[1..PADS] {
+                    assert_eq!(device.info.rumble_motors, 0x3);
+                }
+                assert_eq!(hub.devices[FALLBACK].info.rumble_motors, if one_pad { first } else { 0 });
+            }
+        }
     }
 
     /// Off (the default), the stand-in has no motors and its rumble goes
